@@ -1,0 +1,1 @@
+experiment_id,strategy,learning_rate,batch_size,image_size,epochs,seed,best_epoch,train_loss,train_accuracy,val_loss,val_accuracy,training_time_s,checkpoint_path
