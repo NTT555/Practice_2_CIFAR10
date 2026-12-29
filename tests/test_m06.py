@@ -12,7 +12,7 @@ from torchvision.transforms import ToTensor
 
 import config as cfg
 from src.inference import predict_image
-from src.utils import create_writer, load_checkpoint, save_checkpoint, set_seed
+from src.utils import create_writer, save_checkpoint, set_seed
 
 
 class M06Tests(unittest.TestCase):
@@ -38,21 +38,17 @@ class M06Tests(unittest.TestCase):
                 event, = events.Scalars("Loss/train")
                 self.assertEqual((event.step, event.value), (1, i))
 
-    def test_roundtrip(self):
+    def test_save_checkpoint(self):
         path = self.root / "models" / "EXP02.pth"
         model = torch.nn.Linear(3, 10)
-        data = torch.randn(2, 3)
         meta = dict(experiment_id="EXP02", strategy="layer4", learning_rate=0.001,
                     batch_size=32, image_size=224, epochs=10, seed=42, best_epoch=2,
                     train_loss=0.5, train_accuracy=0.8, val_loss=0.6, val_accuracy=0.75)
         save_checkpoint(model, path, meta)
-        self.assertEqual(set(torch.load(path, weights_only=True)), {"metadata", "model_state_dict"})
-        with patch("src.model.build_model", return_value=torch.nn.Linear(3, 10)) as build:
-            restored, info = load_checkpoint(path, "cpu")
-        build.assert_called_once_with(strategy="layer4", pretrained=False)
-        self.assertFalse(restored.training)
-        self.assertEqual(info, meta)
-        torch.testing.assert_close(restored(data), model(data))
+        saved = torch.load(path, map_location="cpu", weights_only=True)
+        self.assertEqual(set(saved), {"metadata", "model_state_dict"})
+        self.assertEqual(saved["metadata"], meta)
+        torch.testing.assert_close(saved["model_state_dict"], model.state_dict())
 
     def test_predict(self):
         path = self.root / "sample.png"

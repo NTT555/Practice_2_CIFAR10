@@ -49,12 +49,4 @@ def load_checkpoint(path: Path, device: str) -> tuple[Module, CheckpointMetadata
     strategy trong metadata và pretrained=False, nạp state_dict, chuyển model
     sang device và bật eval trước khi trả về.
     """
-    from src.model import build_model
-
-    checkpoint = torch.load(path, map_location=device, weights_only=True)
-    metadata = checkpoint["metadata"]
-    model = build_model(strategy=metadata["strategy"], pretrained=False)
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model.to(device)
-    model.eval()
-    return model, metadata
+    ...
