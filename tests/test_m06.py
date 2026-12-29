@@ -12,7 +12,9 @@ from torchvision.transforms import ToTensor
 
 import config as cfg
 from src.inference import predict_image
-from src.utils import create_writer, save_checkpoint, set_seed
+from src.model import build_model
+from src.preprocessing import get_transforms
+from src.utils import create_writer, load_checkpoint, save_checkpoint, set_seed
 
 
 class M06Tests(unittest.TestCase):
@@ -49,6 +51,41 @@ class M06Tests(unittest.TestCase):
         self.assertEqual(set(saved), {"metadata", "model_state_dict"})
         self.assertEqual(saved["metadata"], meta)
         torch.testing.assert_close(saved["model_state_dict"], model.state_dict())
+
+    def test_resnet_checkpoint_and_prediction(self):
+        set_seed(cfg.SEED)
+        image_path = self.root / "sample.png"
+        image = Image.new("RGB", (48, 32), (25, 150, 210))
+        image.save(image_path)
+        _, transform = get_transforms()
+        batch = transform(image).unsqueeze(0)
+        self.assertEqual(batch.shape, (1, 3, cfg.IMAGE_SIZE, cfg.IMAGE_SIZE))
+
+        for i, strategy in enumerate(("fc", "layer4", "layer3"), start=1):
+            with self.subTest(strategy=strategy):
+                model = build_model(strategy, pretrained=False).eval()
+                meta = dict(
+                    experiment_id=f"EXP{i:02}", strategy=strategy, learning_rate=cfg.LR1,
+                    batch_size=cfg.B1, image_size=cfg.IMAGE_SIZE, epochs=cfg.EPOCHS,
+                    seed=cfg.SEED, best_epoch=1, train_loss=1.0, train_accuracy=0.1,
+                    val_loss=1.0, val_accuracy=0.1,
+                )
+                path = self.root / "test.pth"
+                save_checkpoint(model, path, meta)
+                restored, info = load_checkpoint(path, "cpu")
+                self.assertEqual(info, meta)
+                self.assertFalse(restored.training)
+                self.assertEqual(
+                    [n for n, p in model.named_parameters() if p.requires_grad],
+                    [n for n, p in restored.named_parameters() if p.requires_grad],
+                )
+                with torch.inference_mode():
+                    logits = model(batch)
+                    torch.testing.assert_close(restored(batch), logits)
+                    score, index = logits.softmax(dim=1).max(dim=1)
+                label, confidence = predict_image(restored, image_path, transform, "cpu")
+                self.assertEqual(label, cfg.CLASS_NAMES[index.item()])
+                self.assertAlmostEqual(confidence, score.item(), places=6)
 
     def test_predict(self):
         path = self.root / "sample.png"
