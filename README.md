@@ -1,6 +1,6 @@
 # CIFAR-10 với ResNet18
 
-[Notebook thực hành](CIFAR10.ipynb) · [Mã huấn luyện](train.py) · [Đề bài](docs/Practice_2_Requirements.md) · [Quy tắc viết code và comment](AGENT.md#coding--comment-guidelines)
+[Notebook thực hành](CIFAR10.ipynb) · [Mã huấn luyện](train.py) · [Đề bài](docs/Practice_2_Requirements.md)
 
 **ResNet18 đạt 93,70% accuracy trên 10.000 ảnh test.** EXP05 được chọn theo validation accuracy (94,54%). Notebook so sánh riêng hai mạng pretrained, phân tích các lớp dễ nhầm và minh họa dự đoán trên ảnh mới.
 
@@ -25,7 +25,6 @@ Practice_2_CIFAR10/
 │   └── runs/                 # Tạo khi chạy train.py, mỗi lần một thư mục
 ├── docs/Practice_2_Requirements.md
 ├── requirements.txt
-├── AGENT.md
 └── .gitignore
 ```
 
