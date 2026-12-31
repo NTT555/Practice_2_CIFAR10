@@ -19,5 +19,5 @@ events.out.tfevents.*
 /data/samples/*
 /outputs/models/*
 !/outputs/models/best.pth
-/outputs/tensorboard/*
+/outputs/runs/
 !**/.gitkeep

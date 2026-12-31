@@ -1,33 +1,38 @@
-"""M05 · Đánh giá một lần trên tập test sau khi đã chọn checkpoint."""
+"""Đánh giá trên tập test và dự đoán từng ảnh."""
 
-from __future__ import annotations
+import matplotlib.pyplot as plt
+import torch
+from PIL import Image
+from sklearn.metrics import ConfusionMatrixDisplay, confusion_matrix
+from torch.utils.data import DataLoader
 
-from typing import TYPE_CHECKING, TypedDict
-
-if TYPE_CHECKING:
-    from torch.nn import Module
-    from torch.utils.data import DataLoader
-
-
-class EvaluationResult(TypedDict):
-    """Các chỉ số phân loại từ 0 đến 1. Ba danh sách theo cùng thứ tự ảnh."""
-
-    loss: float
-    accuracy: float
-    precision: float
-    recall: float
-    f1: float
-    y_true: list[int]
-    y_pred: list[int]
-    indices: list[int]
+from .dataset import CLASSES, eval_transform
+from .trainer import run_epoch
 
 
-def evaluate_model(
-    model: Module, test_loader: DataLoader, device: str
-) -> EvaluationResult:
-    """Trả loss trung bình mỗi ảnh, accuracy, precision/recall/F1 macro và dự đoán.
+def evaluate(model, test, batch_size=64):
+    """Trả loss trung bình, accuracy 0–1 và nhãn dự đoán theo thứ tự ảnh test."""
+    predicted = []
+    loader = DataLoader(test, batch_size, shuffle=False)
+    loss, accuracy = run_epoch(model, loader, predictions=predicted)
+    return loss, accuracy, predicted
 
-    Dùng eval và tắt gradient. indices là vị trí trong test gốc theo thứ tự
-    của test_loader (không shuffle). Dùng lại y_true và y_pred cho báo cáo từng lớp.
-    """
-    ...
+
+def plot_confusion_matrix(targets, predicted):
+    """Vẽ và trả ma trận số ảnh theo nhãn thật (hàng) và nhãn dự đoán (cột)."""
+    cm = confusion_matrix(targets, predicted, labels=range(len(CLASSES)))
+    _, ax = plt.subplots(figsize=(8.5, 7), layout="constrained")
+    ConfusionMatrixDisplay(cm, display_labels=CLASSES).plot(
+        xticks_rotation=45, cmap="Blues", colorbar=False, ax=ax, values_format="d")
+    ax.set(title="ResNet18 · CIFAR-10 test · Số ảnh", xlabel="Dự đoán", ylabel="Nhãn thật")
+    return cm
+
+
+@torch.inference_mode()
+def predict(model, image: Image.Image, k=3):
+    """Ảnh PIL → k cặp (tên lớp, xác suất 0–1) theo thứ tự giảm dần."""
+    model.eval()
+    batch = eval_transform(image.convert("RGB")).unsqueeze(0)
+    logits = model(batch.to(next(model.parameters()).device))
+    scores, labels = logits.softmax(dim=1)[0].topk(k)
+    return [(CLASSES[i], p) for i, p in zip(labels.tolist(), scores.tolist())]

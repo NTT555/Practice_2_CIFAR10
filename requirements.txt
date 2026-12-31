@@ -5,6 +5,8 @@ pandas
 matplotlib
 scikit-learn
 Pillow
-tensorboard
+# TensorBoard 2.20 dùng pkg_resources khi mở giao diện.
+setuptools>=77.0.3,<81
+tensorboard==2.20.0
 notebook
 ipykernel

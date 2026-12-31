@@ -1,156 +1,119 @@
-"""M04 · Huấn luyện và chọn epoch tốt nhất trên validation."""
+"""Huấn luyện ResNet18 và chọn checkpoint theo validation."""
 
-from __future__ import annotations
-
-import csv
-import math
-from pathlib import Path
-from time import perf_counter
-from typing import TYPE_CHECKING
+from importlib.metadata import version
 
 import torch
 from torch import nn
 
-import config as cfg
-from config import CheckpointMetadata, Experiment, ExperimentResult
-from src.utils import create_writer, save_checkpoint
-
-if TYPE_CHECKING:
-    from torch.nn import Module
-    from torch.optim import Optimizer
-    from torch.utils.data import DataLoader
+from .dataset import CLASSES, IMAGE_SIZE, SEED
+from .model import save_model
 
 
-def make_optimizer(model: Module, learning_rate: float) -> Optimizer:
-    # Use the same optimizer and decay across all five comparisons.
-    params = (p for p in model.parameters() if p.requires_grad)
-    return torch.optim.AdamW(params, lr=learning_rate, weight_decay=0.01)
+def check_batch(inputs, labels, logits):
+    """Kiểm tra batch ảnh [B, 3, H, W] hoặc đặc trưng [B, D] trước khi tính loss."""
+    n = len(inputs)
+    if inputs.dtype != torch.float32 or not torch.isfinite(inputs).all():
+        raise ValueError("Đầu vào phải là tensor float32 hữu hạn.")
+    if inputs.ndim == 4:
+        if inputs.shape[1:] != (3, IMAGE_SIZE, IMAGE_SIZE):
+            raise ValueError("Ảnh RGB sai kích thước đầu vào.")
+        if inputs.min() < -3 or inputs.max() > 3:
+            raise ValueError("Giá trị ảnh nằm ngoài miền chuẩn hóa ImageNet.")
+    elif inputs.ndim != 2 or inputs.shape[1] == 0:
+        raise ValueError("Đặc trưng phải có dạng [B, D] với D > 0.")
+    if labels.shape != (n,) or labels.dtype != torch.long or labels.min() < 0 or labels.max() >= len(CLASSES):
+        raise ValueError("Nhãn phải là số nguyên từ 0 đến 9, mỗi ảnh một nhãn.")
+    if logits.shape != (n, len(CLASSES)) or not torch.isfinite(logits).all():
+        raise ValueError("Logits phải hữu hạn và có đủ 10 lớp.")
+    if not inputs.device == labels.device == logits.device:
+        raise ValueError("Đầu vào, nhãn và logits phải cùng thiết bị.")
 
 
-def _run_epoch(model, loader, criterion, device, optimizer=None):
-    """Dùng chung cách tính chỉ số cho hai tập. Chỉ train có optimizer."""
+def run_epoch(model, loader, optimizer=None, *, predictions=None):
+    """Trả loss trung bình và accuracy 0–1 cho một lượt qua loader.
+
+    Chỉ cập nhật model khi có optimizer. Nếu có predictions, thêm nhãn dự đoán
+    vào danh sách theo thứ tự của loader.
+    """
+    device = next(model.parameters()).device
     training = optimizer is not None
+    model.train(training)
     if training:
-        model.train()
-        # requires_grad alone does not freeze BatchNorm running statistics.
+        # Tắt gradient chưa đủ để giữ nguyên thống kê của BatchNorm.
         for layer in model.modules():
-            if isinstance(layer, nn.BatchNorm2d) and not any(
-                p.requires_grad for p in layer.parameters()
-            ):
+            if isinstance(layer, nn.BatchNorm2d) and not layer.weight.requires_grad:
                 layer.eval()
-    else:
-        model.eval()
 
     total_loss, correct, count = 0.0, 0, 0
     with torch.set_grad_enabled(training):
-        for images, labels in loader:
-            images = images.to(device, non_blocking=True)
-            labels = labels.to(device, non_blocking=True)
+        for inputs, labels in loader:
+            inputs, labels = inputs.to(device), labels.to(device)
             if training:
-                optimizer.zero_grad(set_to_none=True)
-
-            logits = model(images)
-            loss = criterion(logits, labels)
-            value = loss.item()
-            if not math.isfinite(value):
-                raise FloatingPointError("Loss NaN hoặc vô hạn. Kiểm tra dữ liệu và LR.")
-
+                optimizer.zero_grad()
+            logits = model(inputs)
+            if count == 0:
+                check_batch(inputs, labels, logits)
+            # Cross-entropy nhận trực tiếp logits [B, 10] và nhãn [B], không cần softmax.
+            loss = nn.functional.cross_entropy(logits, labels)
+            if not torch.isfinite(loss):
+                raise FloatingPointError("Loss không hữu hạn.")
             if training:
                 loss.backward()
+                if count == 0:
+                    grads = [p.grad for p in model.parameters() if p.requires_grad]
+                    if not grads or any(g is None or not torch.isfinite(g).all() for g in grads):
+                        raise FloatingPointError("Thiếu gradient hoặc gradient không hữu hạn.")
                 optimizer.step()
 
-            # CrossEntropyLoss returns a mean. Weight by the actual batch size.
-            n = labels.size(0)
-            total_loss += value * n
-            correct += (logits.detach().argmax(dim=1) == labels).sum().item()
-            count += n
+            predicted = logits.argmax(dim=1)
+            if predictions is not None:
+                predictions.extend(predicted.tolist())
+            # Tính trung bình theo số mẫu vì batch cuối có thể nhỏ hơn.
+            total_loss += loss.item() * len(labels)
+            correct += (predicted == labels).sum().item()
+            count += len(labels)
 
-    if count == 0:
+    if not count:
         raise ValueError("DataLoader rỗng.")
     return total_loss / count, correct / count
 
 
-def train_one_epoch(
-    model: Module, loader: DataLoader, criterion: Module, optimizer: Optimizer, device: str
-) -> tuple[float, float]:
-    """Cập nhật trọng số, trả loss trung bình mỗi ảnh và accuracy từ 0 đến 1."""
-    return _run_epoch(model, loader, criterion, device, optimizer)
-
-
-def validate(
-    model: Module, loader: DataLoader, criterion: Module, device: str
-) -> tuple[float, float]:
-    """Đo loss và accuracy ở chế độ eval, tắt gradient."""
-    return _run_epoch(model, loader, criterion, device)
-
-
-def selection_key(row):
-    """max() ưu tiên accuracy cao, sau đó ưu tiên loss thấp."""
+def score(row):
+    """Ưu tiên accuracy cao trên validation, nếu bằng nhau chọn loss thấp hơn."""
     return row["val_accuracy"], -row["val_loss"]
 
 
-def atomic_checkpoint(model: Module, path: Path, metadata: CheckpointMetadata):
-    # Keep the last good checkpoint if writing the new file is interrupted.
-    temporary = path.with_name(path.stem + ".tmp.pth")
-    save_checkpoint(model, temporary, metadata)
-    temporary.replace(path)
+def fit(model, train_loader, val_loader, experiment, output, winner=None):
+    """Cập nhật model tại chỗ, trả lịch sử từng epoch và kết quả tốt nhất qua các lượt.
 
+    experiment chứa experiment_id, strategy, learning_rate và epochs.
+    Chỉ thay best.pth khi kết quả validation tốt hơn các epoch đã xét.
+    """
+    from torch.utils.tensorboard import SummaryWriter
 
-def fit(
-    model: Module, train_loader: DataLoader, val_loader: DataLoader, experiment: Experiment
-) -> ExperimentResult:
-    """Chạy một thí nghiệm. Mọi chỉ số trả về thuộc cùng một epoch tốt nhất."""
-    run = experiment["experiment_id"]
-    if experiment["epochs"] < 1:
-        raise ValueError("Số epoch phải lớn hơn 0.")
-    start = perf_counter()
-    model.to(cfg.DEVICE)
-    criterion = nn.CrossEntropyLoss()
-    optimizer = make_optimizer(model, experiment["learning_rate"])
-    path = cfg.MODEL_DIR / f"{run}.pth"
-    log_dir = cfg.LOG_DIR / run
-    log_dir.mkdir(parents=True, exist_ok=True)
-    best = None
-    writer = create_writer(run)
-    try:
-        with (log_dir / "epochs.csv").open("w", newline="", encoding="utf-8") as log:
-            history = csv.writer(log)
-            history.writerow(["epoch", "train_loss", "train_accuracy", "val_loss",
-                              "val_accuracy", "learning_rate"])
-            for epoch in range(1, experiment["epochs"] + 1):
-                train_loss, train_acc = train_one_epoch(
-                    model, train_loader, criterion, optimizer, cfg.DEVICE
-                )
-                val_loss, val_acc = validate(model, val_loader, criterion, cfg.DEVICE)
-                lr = optimizer.param_groups[0]["lr"]
-                for tag, value in [
-                    ("Loss/train", train_loss), ("Loss/val", val_loss),
-                    ("Accuracy/train", train_acc), ("Accuracy/val", val_acc),
-                    ("Learning_rate", lr),
-                ]:
-                    writer.add_scalar(tag, value, epoch)
-                writer.flush()
-                history.writerow([epoch, train_loss, train_acc, val_loss, val_acc, lr])
-                log.flush()
+    name = experiment["experiment_id"]
+    epochs = experiment["epochs"]
+    lr = experiment["learning_rate"]
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    versions = {pkg: version(pkg) for pkg in ("torch", "torchvision", "scikit-learn")}
+    history = []
+    with SummaryWriter(output / name) as writer:
+        for epoch in range(1, epochs + 1):
+            loss, acc = run_epoch(model, train_loader, optimizer)
+            val_loss, val_acc = run_epoch(model, val_loader)
+            writer.add_scalar("Loss/train", loss, epoch)
+            writer.add_scalar("Loss/val", val_loss, epoch)
+            writer.add_scalar("Accuracy/train", acc, epoch)
+            writer.add_scalar("Accuracy/val", val_acc, epoch)
+            writer.add_scalar("Learning_rate", lr, epoch)
+            print(f"{name} {epoch}/{epochs} | train {acc:.2%} | val {val_acc:.2%}")
 
-                current = CheckpointMetadata(
-                    **experiment, best_epoch=epoch, train_loss=train_loss,
-                    train_accuracy=train_acc, val_loss=val_loss, val_accuracy=val_acc,
-                )
-                improved = best is None or selection_key(current) > selection_key(best)
-                if improved:
-                    atomic_checkpoint(model, path, current)
-                    best = current
-                print(
-                    f"{run} | epoch {epoch:02d}/{experiment['epochs']} | "
-                    f"train loss {train_loss:.4f} acc {train_acc:.2%} | "
-                    f"val loss {val_loss:.4f} acc {val_acc:.2%} | lr {lr:g}"
-                    + (" | saved" if improved else ""), flush=True,
-                )
-    finally:
-        writer.close()
-
-    return ExperimentResult(
-        **best, training_time_s=round(perf_counter() - start, 3),
-        checkpoint_path=path.relative_to(cfg.ROOT_DIR).as_posix(),
-    )
+            row = dict(experiment, batch_size=train_loader.batch_size, epoch=epoch, train_loss=loss,
+                       train_accuracy=acc, val_loss=val_loss, val_accuracy=val_acc)
+            history.append(row)
+            if winner is None or score(row) > score(winner):
+                winner = row
+                metadata = dict(row, seed=SEED, versions=versions, optimizer="AdamW",
+                                weight_decay=optimizer.defaults["weight_decay"])
+                save_model(model, output / "best.pth", metadata)
+    return history, winner
