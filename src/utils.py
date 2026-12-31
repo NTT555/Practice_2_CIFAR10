@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import math
 import random
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -58,3 +60,40 @@ def load_checkpoint(path: Path, device: str) -> tuple[Module, CheckpointMetadata
     model.to(device)
     model.eval()
     return model, metadata
+
+
+def read_run_history(result: cfg.ExperimentResult) -> list[dict[str, float]]:
+    """Kiểm tra từng scalar TensorBoard với epochs.csv và dòng tổng kết của M04."""
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+    from src.trainer import selection_key
+
+    run = result["experiment_id"]
+    folder = cfg.LOG_DIR / run
+    with (folder / "epochs.csv").open(encoding="utf-8-sig", newline="") as stream:
+        history = [{key: float(value) for key, value in row.items()}
+                   for row in csv.DictReader(stream)]
+    steps = list(range(1, result["epochs"] + 1))
+    if [row["epoch"] for row in history] != steps:
+        raise ValueError(f"{run} thiếu epoch hoặc sai thứ tự.")
+
+    tags = {
+        "train_loss": "Loss/train", "val_loss": "Loss/val",
+        "train_accuracy": "Accuracy/train", "val_accuracy": "Accuracy/val",
+        "learning_rate": "Learning_rate",
+    }
+    events = EventAccumulator(str(folder)).Reload()
+    for key, tag in tags.items():
+        if tag not in events.Tags()["scalars"]:
+            raise ValueError(f"{run} thiếu {tag} trong TensorBoard.")
+        series = events.Scalars(tag)
+        # TensorBoard stores scalar values as float32.
+        if [event.step for event in series] != steps or any(
+            not math.isclose(event.value, row[key], rel_tol=1e-6)
+            for event, row in zip(series, history)
+        ):
+            raise ValueError(f"{run} có {tag} không khớp epochs.csv.")
+
+    best = max(history, key=selection_key)
+    if best["epoch"] != result["best_epoch"] or any(best[key] != result[key] for key in tags):
+        raise ValueError(f"{run} không khớp experiment_results.csv.")
+    return history

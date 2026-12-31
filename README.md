@@ -211,15 +211,17 @@ Lưu ảnh kết quả, CSV và checkpoint tốt nhất lên GitHub. Sau khi ch�
 
 ### So sánh trên validation
 
-Điền từ [experiment_results.csv](outputs/results/experiment_results.csv) sau khi chạy. Accuracy lưu dưới dạng tỉ lệ từ 0 đến 1. Ghi loss và accuracy của cùng epoch được chọn.
+Số liệu từ [experiment_results.csv](outputs/results/experiment_results.csv), đối chiếu với [biểu đồ từ log TensorBoard](outputs/figures/06_tensorboard.png). Mỗi dòng lấy loss và accuracy tại cùng epoch. CSV lưu accuracy dưới dạng tỉ lệ từ 0 đến 1.
 
 | Lần chạy | LR | Batch | Epoch tốt nhất | Val loss | Val accuracy | Thời gian (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| EXP01 |  |  |  |  |  |  |
-| EXP02 |  |  |  |  |  |  |
-| EXP03 |  |  |  |  |  |  |
-| EXP04 |  |  |  |  |  |  |
-| EXP05 |  |  |  |  |  |  |
+| EXP01 | 0,001 | 32 | 10 | 0,3364 | 88,34% | 1290,181 |
+| EXP02 | 0,001 | 32 | 10 | 0,2051 | 94,02% | 1357,437 |
+| EXP03 | 0,001 | 32 | 9 | 0,2205 | 93,18% | 1394,166 |
+| EXP04 | 0,0001 | 32 | 3 | 0,1762 | 94,28% | 1336,528 |
+| **EXP05** | **0,0001** | **64** | **10** | **0,2087** | **94,54%** | **1314,725** |
+
+M05 và M06 dùng [best.pth](outputs/models/best.pth) của EXP05 cùng [config.py](config.py). Để kiểm tra lại log trong Notebook 06, đặt event file và `epochs.csv` của từng lần chạy vào `outputs/tensorboard/EXP01/` đến `EXP05/`. Khi không có log, notebook hiển thị biểu đồ đã lưu.
 
 ### Đánh giá trên test
 
@@ -231,11 +233,15 @@ Sau khi chốt mô hình bằng validation, M05 ghi kết quả test tại đây
 
 ## 11 · Inference demo
 
-Mở [Notebook 06](notebooks/06_inference_demo.ipynb). Dùng một ảnh trong `data/samples/`, biến đổi như khi đánh giá, nạp checkpoint đã chọn và hiển thị ảnh cùng tên lớp dự đoán và độ tin cậy. Có thể thêm top 3.
+Mở [Notebook 06](notebooks/06_inference_demo.ipynb), đặt ảnh vào `data/samples/` và chỉnh `sample_names` để chọn ảnh. Notebook dùng `eval_transform` của M02, kiểm tra metadata của checkpoint và hiển thị ba lớp có điểm Softmax cao nhất.
+
+[Kết quả demo](outputs/figures/06_inference.png) dùng [mèo Chelsea của Stefan van der Walt, CC0](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/chelsea.png) và [ảnh chó của PyTorch Hub](https://raw.githubusercontent.com/pytorch/hub/master/images/dog.jpg). Tải hai ảnh về với tên `chelsea.png` và `dog.jpg` để chạy lại cùng ví dụ.
 
 ## 12 · Kết luận
 
-Sau thực nghiệm, tóm tắt cấu hình tốt nhất, tác động của fine-tuning, learning rate và batch size. Dẫn số liệu tương ứng, nhận xét một hạn chế khi dự đoán ảnh mới.
+EXP05 đạt validation accuracy cao nhất (94,54%) khi huấn luyện `layer4` và `fc`, learning rate 0,0001, batch size 64. So với chỉ huấn luyện `fc`, mở thêm `layer4` tăng 5,68 điểm phần trăm. Mở tiếp `layer3` giảm 0,84 điểm. Với `layer4`, giảm learning rate và sau đó tăng batch size giúp tăng lần lượt 0,26 và 0,26 điểm phần trăm.
+
+Mô hình nhận đúng ảnh mèo nhưng nhầm ảnh chó thành mèo với điểm 82,18%. Điểm Softmax cao vẫn có thể đi kèm dự đoán sai. Hai ảnh minh họa không dùng để tính accuracy trên tập test.
 
 ## 13 · Tài liệu tham khảo
 

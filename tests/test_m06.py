@@ -11,10 +11,10 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 from torchvision.transforms import ToTensor
 
 import config as cfg
-from src.inference import predict_image
+from src.inference import predict_image, predict_topk
 from src.model import build_model
 from src.preprocessing import get_transforms
-from src.utils import create_writer, load_checkpoint, save_checkpoint, set_seed
+from src.utils import create_writer, load_checkpoint, read_run_history, save_checkpoint, set_seed
 
 
 class M06Tests(unittest.TestCase):
@@ -86,6 +86,39 @@ class M06Tests(unittest.TestCase):
                 label, confidence = predict_image(restored, image_path, transform, "cpu")
                 self.assertEqual(label, cfg.CLASS_NAMES[index.item()])
                 self.assertAlmostEqual(confidence, score.item(), places=6)
+
+    def test_topk_preserves_probabilities(self):
+        model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(3, 10))
+        with torch.no_grad():
+            model[1].bias.copy_(torch.arange(10.0))
+        batch = torch.zeros(1, 3, 1, 1)
+        ranking = predict_topk(model, batch, "cpu")
+        self.assertEqual([name for name, _ in ranking], ["truck", "ship", "horse"])
+        expected = torch.arange(10.0).softmax(0).flip(0)[:3]
+        torch.testing.assert_close(torch.tensor([p for _, p in ranking]), expected)
+        with self.assertRaises(ValueError):
+            predict_topk(model, batch, "cpu", 11)
+        with self.assertRaises(ValueError):
+            predict_topk(model, batch.expand(2, -1, -1, -1), "cpu")
+
+    def test_check_history(self):
+        result = dict(experiment_id="EXP01", epochs=1, best_epoch=1, train_loss=0.3,
+                      val_loss=0.5, train_accuracy=0.9, val_accuracy=0.8, learning_rate=0.001)
+        with patch.object(cfg, "LOG_DIR", self.root):
+            with create_writer("EXP01") as writer:
+                for tag, value in [("Loss/train", 0.3), ("Loss/val", 0.5),
+                                   ("Accuracy/train", 0.9), ("Accuracy/val", 0.8),
+                                   ("Learning_rate", 0.001)]:
+                    writer.add_scalar(tag, value, 1)
+            path = self.root / "EXP01" / "epochs.csv"
+            header = "epoch,train_loss,train_accuracy,val_loss,val_accuracy,learning_rate\n"
+            path.write_text(header + "1,0.3,0.9,0.5,0.8,0.001\n")
+            self.assertEqual(read_run_history(result)[0]["val_accuracy"], 0.8)
+            with self.assertRaisesRegex(ValueError, "experiment_results"):
+                read_run_history(dict(result, best_epoch=2))
+            path.write_text(header + "1,0.3,0.9,0.5,0.4,0.001\n")
+            with self.assertRaisesRegex(ValueError, "Accuracy/val"):
+                read_run_history(result)
 
     def test_predict(self):
         path = self.root / "sample.png"
